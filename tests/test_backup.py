@@ -230,3 +230,45 @@ def test_backup_puts_helper_files_first(sourced, tmp_path):
     assert names[1:3] == [f"{top}/.project-name.json", f"{top}/project-metadata.json"]
     assert len(names) > 3
     assert all(name == top or name.startswith(f"{top}/") for name in names)
+
+
+def _fail_copytree(*args, **kwargs):
+    raise OSError("simulated copy failure")
+
+
+def test_failed_restore_switches_back_and_drops_new_project(
+    sourced, tmp_path, monkeypatch
+):
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    projects.set_current("default")
+    monkeypatch.setattr("bw2io.backup.shutil.copytree", _fail_copytree)
+
+    with pytest.raises(OSError):
+        restore_project_directory(filepath, project_name="half-restored")
+
+    assert projects.current == "default"
+    assert "half-restored" not in projects
+
+    # A retry is not blocked by the earlier failure
+    monkeypatch.undo()
+    restore_project_directory(filepath, project_name="half-restored")
+    assert "half-restored" in projects
+    assert projects.current == "default"
+
+
+def test_failed_restore_keeps_existing_project(sourced, tmp_path, monkeypatch):
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    projects.set_current("default")
+    monkeypatch.setattr("bw2io.backup.shutil.copytree", _fail_copytree)
+
+    with pytest.raises(OSError):
+        restore_project_directory(
+            filepath, project_name="test-sourced", overwrite_existing=True, switch=True
+        )
+
+    assert projects.current == "default"
+    assert "test-sourced" in projects
