@@ -146,10 +146,34 @@ def json_ld_convert_unit_to_reference_unit(db):
             unit_obj = exc.pop("unit")
             exc["amount"] *= unit_conversion[unit_obj["@id"]]
             if "refUnit" in exc["flow"]:
+                # ``refUnit`` belongs to the flow's reference flow property. An
+                # exchange recorded in another property (e.g. water in m3 when
+                # the flow is defined in kg) must also be divided by that
+                # property's factor, as openLCA does.
+                exc["amount"] /= _flow_property_factor(db, exc)
                 exc["unit"] = exc["flow"].pop("refUnit")
             else:
                 exc["unit"] = unit_obj["name"]
     return db
+
+
+def _flow_property_factor(db, exc):
+    """Return the openLCA ``FlowPropertyFactor.conversionFactor`` for the flow
+    property an exchange is recorded in, or 1 for the reference property.
+
+    In openLCA, the factor is the amount of that property per unit of the flow's
+    reference property, so ``amount_in_reference = amount / factor``."""
+    prop = exc.get("flowProperty") or {}
+    flow = db.get("flows", {}).get(exc["flow"].get("@id"))
+    if not prop.get("@id") or not flow:
+        return 1
+    for factor in flow.get("flowProperties", []):
+        if factor.get("flowProperty", {}).get("@id") != prop["@id"]:
+            continue
+        if factor.get("referenceFlowProperty") or factor.get("isRefFlowProperty"):
+            return 1
+        return factor.get("conversionFactor") or 1
+    return 1
 
 
 def json_ld_get_normalized_exchange_units(data):
