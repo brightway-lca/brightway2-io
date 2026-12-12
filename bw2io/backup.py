@@ -1,5 +1,6 @@
 import codecs
 import datetime
+import io
 import json
 import os
 import shutil
@@ -38,16 +39,31 @@ def _rmtree_robust(path: Path) -> None:
             time.sleep(0.1 * (2**attempt))
 
 
-def _add_project_metadata(dataset: Optional[ProjectDataset] = None) -> None:
+def _project_metadata_json(dataset: Optional[ProjectDataset] = None) -> str:
     dataset = dataset or projects.dataset
-    fp = projects._project_dir(dataset) / "project-metadata.json"
     data = {
         field: getattr(dataset, field)
         for field in _METADATA_FIELDS
         if getattr(dataset, field)
     }
+    return json.dumps(data, indent=2, ensure_ascii=False)
+
+
+def _add_project_metadata(dataset: Optional[ProjectDataset] = None) -> None:
+    dataset = dataset or projects.dataset
+    fp = projects._project_dir(dataset) / "project-metadata.json"
     with open(fp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write(_project_metadata_json(dataset))
+
+
+def _add_text_to_tar(tar: tarfile.TarFile, arcname: str, text: str) -> None:
+    """Add an in-memory text file to ``tar`` without touching the project directory."""
+    payload = text.encode("utf-8")
+    info = tarfile.TarInfo(name=arcname)
+    info.size = len(payload)
+    info.mtime = int(time.time())
+    info.mode = 0o644
+    tar.addfile(info, io.BytesIO(payload))
 
 
 def _remove_project_metadata(dataset: Optional[ProjectDataset] = None) -> None:
@@ -206,7 +222,6 @@ def backup_project_directory(
         raise PermissionError(f"The directory {dir_backup} is not writable.")
 
     dataset = ProjectDataset.get(ProjectDataset.name == project)
-    _add_project_metadata(dataset)
     timestamp_str = (
         datetime.datetime.now().strftime("%d-%B-%Y-%I-%M%p") if timestamp else ""
     )
@@ -215,17 +230,41 @@ def backup_project_directory(
 
     dir_path = projects._project_dir(dataset)
 
-    (dir_path / ".project-name.json").write_text(json.dumps({"name": project}))
-
     print("Creating project backup archive - this could take a few minutes...")
 
+    # The two helper files go straight into the archive, so the live project
+    # directory is never modified, even if writing the archive fails (#359).
     with tarfile.open(fp, "w:gz") as tar:
-        tar.add(dir_path, arcname=dir_path.name)
+        tar.add(
+            dir_path,
+            arcname=dir_path.name,
+            filter=_skip_backup_helper_files,
+        )
+        _add_text_to_tar(
+            tar,
+            f"{dir_path.name}/project-metadata.json",
+            _project_metadata_json(dataset),
+        )
+        _add_text_to_tar(
+            tar,
+            f"{dir_path.name}/.project-name.json",
+            json.dumps({"name": project}),
+        )
 
     print(f"Saved to: {fp}")
-
-    _remove_project_metadata(dataset)
     return fp
+
+
+_BACKUP_HELPER_FILES = {"project-metadata.json", ".project-name.json"}
+
+
+def _skip_backup_helper_files(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
+    # Leftovers from backups made before #359 was fixed would otherwise be
+    # archived twice, and an old metadata file could shadow the current one.
+    parts = info.name.split("/")
+    if len(parts) == 2 and parts[1] in _BACKUP_HELPER_FILES:
+        return None
+    return info
 
 
 def restore_project_directory(
@@ -297,6 +336,9 @@ def restore_project_directory(
 
     _restore_project_metadata()
     _remove_project_metadata()
+    name_file = projects.dir / ".project-name.json"
+    if name_file.is_file():
+        name_file.unlink()
 
     # Switch again even when staying, so bw2data reloads the restored files.
     projects.set_current(project_name if switch else _from_project_name)

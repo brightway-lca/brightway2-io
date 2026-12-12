@@ -1,5 +1,6 @@
 import json
 import shutil
+import tarfile
 
 import pytest
 from bw2data import Database, Method, databases, projects
@@ -166,3 +167,50 @@ def test_restore_project_switch_loads_restored_databases(unsourced, tmp_path):
 
     restore_project_directory(filepath, project_name="restored", switch=True)
     assert "foo" in databases
+
+
+def _project_files(path):
+    return sorted(str(p.relative_to(path)) for p in path.rglob("*"))
+
+
+def test_backup_does_not_modify_project_directory(sourced, tmp_path):
+    # #359: helper files go into the archive, not the live project directory
+    before = _project_files(projects.dir)
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    assert _project_files(projects.dir) == before
+    assert not (projects.dir / "project-metadata.json").exists()
+    assert not (projects.dir / ".project-name.json").exists()
+
+    dirpath = _extract_single_directory_tarball(filepath, tmp_path)
+    assert json.load(open(dirpath / ".project-name.json")) == {"name": "test-sourced"}
+    assert json.load(open(dirpath / "project-metadata.json"))["is_sourced"]
+
+
+def test_backup_ignores_stale_helper_files(sourced, tmp_path):
+    # Leftovers from older backups must not be archived next to the fresh ones
+    (projects.dir / "project-metadata.json").write_text('{"data": {"stale": true}}')
+    (projects.dir / ".project-name.json").write_text('{"name": "stale"}')
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    with tarfile.open(filepath, "r:gz") as tar:
+        names = [m.name.split("/")[-1] for m in tar.getmembers()]
+    assert names.count("project-metadata.json") == 1
+    assert names.count(".project-name.json") == 1
+
+    dirpath = _extract_single_directory_tarball(filepath, tmp_path)
+    assert json.load(open(dirpath / ".project-name.json")) == {"name": "test-sourced"}
+    assert "stale" not in json.load(open(dirpath / "project-metadata.json"))["data"]
+
+
+def test_restore_removes_helper_files(unsourced, tmp_path):
+    filepath = backup_project_directory(
+        "test-unsourced", timestamp=False, dir_backup=tmp_path
+    )
+    projects.set_current("default")
+
+    restore_project_directory(filepath, project_name="restored", switch=True)
+    assert not (projects.dir / "project-metadata.json").exists()
+    assert not (projects.dir / ".project-name.json").exists()
