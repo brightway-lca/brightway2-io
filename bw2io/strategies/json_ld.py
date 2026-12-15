@@ -141,15 +141,114 @@ def json_ld_convert_unit_to_reference_unit(db):
         for unit in group["units"]
     }
 
+    group_reference_unit = {
+        unit["@id"]: ref["name"]
+        for group in db["unit_groups"].values()
+        if (ref := _reference_unit(group))
+        for unit in group["units"]
+    }
+
     for ds in db["processes"].values():
         for exc in ds["exchanges"]:
             unit_obj = exc.pop("unit")
-            exc["amount"] *= unit_conversion[unit_obj["@id"]]
-            if "refUnit" in exc["flow"]:
-                exc["unit"] = exc["flow"].pop("refUnit")
+            scale = unit_conversion[unit_obj["@id"]]
+            ref_unit = exc["flow"].pop("refUnit", None) or _flow_reference_unit(
+                db, exc["flow"]
+            )
+            if ref_unit:
+                # ``ref_unit`` belongs to the flow's reference flow property. An
+                # exchange recorded in another property (e.g. water in m3 when
+                # the flow is defined in kg) must also be divided by that
+                # property's factor, as openLCA does.
+                scale /= _flow_property_factor(db, exc)
+                exc["unit"] = ref_unit
+            elif unit_obj["@id"] in group_reference_unit:
+                # The amount is now in the reference unit of the exchange's own
+                # unit group, so label it with that unit.
+                exc["unit"] = group_reference_unit[unit_obj["@id"]]
             else:
+                # No reference unit known for this group: leave amount and unit
+                # as they were rather than scale without being able to say to what.
+                scale = 1
                 exc["unit"] = unit_obj["name"]
+            exc["amount"] *= scale
+            if isinstance(exc.get("uncertainty"), dict):
+                _rescale_olca_uncertainty(exc["uncertainty"], scale)
     return db
+
+
+# openLCA ``Uncertainty`` fields given in the exchange's unit. ``geomSd`` is a
+# dimensionless factor and must not be scaled.
+_OLCA_UNCERTAINTY_AMOUNT_FIELDS = (
+    "mean",
+    "sd",
+    "geomMean",
+    "minimum",
+    "maximum",
+    "mode",
+)
+
+
+def _rescale_olca_uncertainty(uncertainty, scale):
+    """Scale the amount-valued fields of an openLCA ``Uncertainty`` in place.
+
+    ``scale`` is always positive here (unit and flow property factors), so
+    ``minimum`` and ``maximum`` keep their order."""
+    for field in _OLCA_UNCERTAINTY_AMOUNT_FIELDS:
+        if isinstance(uncertainty.get(field), (int, float)):
+            uncertainty[field] *= scale
+
+
+def _reference_unit(group):
+    """Return the reference unit of an openLCA unit group, or ``None``.
+
+    olca-schema 1 flags it with ``referenceUnit``, version 2 with ``isRefUnit``;
+    the reference unit always has a conversion factor of 1."""
+    units = (group or {}).get("units", [])
+    for unit in units:
+        if unit.get("referenceUnit") or unit.get("isRefUnit"):
+            return unit
+    for unit in units:
+        if unit.get("conversionFactor") == 1:
+            return unit
+    return None
+
+
+def _flow_reference_unit(db, flow_ref):
+    """Return the name of the flow's reference unit, looked up through its
+    reference flow property and that property's unit group, or ``None``."""
+    flow = db.get("flows", {}).get(flow_ref.get("@id"))
+    if not flow:
+        return None
+    for factor in flow.get("flowProperties", []):
+        if not (factor.get("referenceFlowProperty") or factor.get("isRefFlowProperty")):
+            continue
+        prop = db.get("flow_properties", {}).get(
+            factor.get("flowProperty", {}).get("@id")
+        )
+        group_id = ((prop or {}).get("unitGroup") or {}).get("@id")
+        unit = _reference_unit(db["unit_groups"].get(group_id))
+        return unit["name"] if unit else None
+    return None
+
+
+def _flow_property_factor(db, exc):
+    """Return the openLCA ``FlowPropertyFactor.conversionFactor`` for the flow
+    property an exchange is recorded in, or 1 for the reference property.
+
+    In openLCA, the factor is the amount of that property per unit of the flow's
+    reference property, so ``amount_in_reference = amount / factor``."""
+    prop = exc.get("flowProperty") or {}
+    flow = db.get("flows", {}).get(exc["flow"].get("@id"))
+    if not prop.get("@id") or not flow:
+        return 1
+    for factor in flow.get("flowProperties", []):
+        if factor.get("flowProperty", {}).get("@id") != prop["@id"]:
+            continue
+        if factor.get("referenceFlowProperty") or factor.get("isRefFlowProperty"):
+            return 1
+        return factor.get("conversionFactor") or 1
+    return 1
 
 
 def json_ld_get_normalized_exchange_units(data):
