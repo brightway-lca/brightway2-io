@@ -265,10 +265,51 @@ def test_failed_restore_keeps_existing_project(sourced, tmp_path, monkeypatch):
     projects.set_current("default")
     monkeypatch.setattr("bw2io.backup.shutil.copytree", _fail_copytree)
 
-    with pytest.raises(OSError):
+    with pytest.raises(OSError), pytest.warns(UserWarning, match="partly overwritten"):
         restore_project_directory(
             filepath, project_name="test-sourced", overwrite_existing=True, switch=True
         )
 
     assert projects.current == "default"
     assert "test-sourced" in projects
+
+
+def test_failed_cleanup_does_not_hide_restore_error(sourced, tmp_path, monkeypatch):
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    projects.set_current("default")
+    monkeypatch.setattr("bw2io.backup.shutil.copytree", _fail_copytree)
+
+    def fail_delete(*args, **kwargs):
+        raise RuntimeError("simulated delete failure")
+
+    monkeypatch.setattr(projects, "delete_project", fail_delete)
+
+    # The copy error reaches the caller; the failed cleanup is only a warning
+    with (
+        pytest.raises(OSError, match="simulated copy failure"),
+        pytest.warns(UserWarning, match="could not be removed"),
+    ):
+        restore_project_directory(filepath, project_name="half-restored")
+    assert projects.current == "default"
+
+
+def test_failed_restore_undone_even_if_temp_dir_removal_fails(
+    sourced, tmp_path, monkeypatch
+):
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    projects.set_current("default")
+    monkeypatch.setattr("bw2io.backup.shutil.copytree", _fail_copytree)
+
+    def fail_rmtree(path):
+        raise PermissionError("simulated locked temp file")
+
+    monkeypatch.setattr("bw2io.backup._rmtree_robust", fail_rmtree)
+
+    with pytest.raises(OSError):
+        restore_project_directory(filepath, project_name="half-restored")
+    assert projects.current == "default"
+    assert "half-restored" not in projects

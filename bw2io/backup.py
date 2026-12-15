@@ -265,11 +265,29 @@ def _skip_backup_helper_files(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo
     return info
 
 
-def _undo_failed_restore(project_name: str, from_project_name: str, existed_before: bool) -> None:
+def _undo_failed_restore(
+    project_name: str, from_project_name: str, existed_before: bool
+) -> None:
     """Switch back to the original project after a failed restore, and drop the
-    half-created target project if the restore created it."""
-    projects.set_current(from_project_name)
-    if existed_before or project_name not in projects:
+    half-created target project if the restore created it.
+
+    Never raises: problems are reported as warnings, so the caller sees the
+    error that made the restore fail."""
+    try:
+        projects.set_current(from_project_name)
+    except Exception as err:
+        warnings.warn(
+            f"Restore failed, and switching back to project {from_project_name!r} "
+            f"failed too: {err}"
+        )
+        return
+    if existed_before:
+        warnings.warn(
+            f"Restore into the existing project {project_name!r} failed; its "
+            "directory may have been partly overwritten."
+        )
+        return
+    if project_name not in projects:
         return
     try:
         projects.delete_project(project_name, delete_dir=True)
@@ -278,6 +296,7 @@ def _undo_failed_restore(project_name: str, from_project_name: str, existed_befo
             f"Restore failed and the partially created project {project_name!r} "
             f"could not be removed: {err}"
         )
+
 
 def restore_project_directory(
     fp: Union[str, Path],
@@ -352,9 +371,13 @@ def restore_project_directory(
             name_file.unlink()
         restored = True
     finally:
-        _rmtree_robust(td)
-        if not restored:
-            _undo_failed_restore(project_name, _from_project_name, _existed_before)
+        # Undo first: if removing the temporary directory fails, the user must
+        # still not be left on a half-restored project.
+        try:
+            if not restored:
+                _undo_failed_restore(project_name, _from_project_name, _existed_before)
+        finally:
+            _rmtree_robust(td)
 
     # Switch again even when staying, so bw2data reloads the restored files.
     projects.set_current(project_name if switch else _from_project_name)
