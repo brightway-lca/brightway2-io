@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import warnings
 from pathlib import Path
 from typing import Optional, Union
 
@@ -264,6 +265,39 @@ def _skip_backup_helper_files(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo
     return info
 
 
+def _undo_failed_restore(
+    project_name: str, from_project_name: str, existed_before: bool
+) -> None:
+    """Switch back to the original project after a failed restore, and drop the
+    half-created target project if the restore created it.
+
+    Never raises: problems are reported as warnings, so the caller sees the
+    error that made the restore fail."""
+    try:
+        projects.set_current(from_project_name)
+    except Exception as err:
+        warnings.warn(
+            f"Restore failed, and switching back to project {from_project_name!r} "
+            f"failed too: {err}"
+        )
+        return
+    if existed_before:
+        warnings.warn(
+            f"Restore into the existing project {project_name!r} failed; its "
+            "directory may have been partly overwritten."
+        )
+        return
+    if project_name not in projects:
+        return
+    try:
+        projects.delete_project(project_name, delete_dir=True)
+    except Exception as err:
+        warnings.warn(
+            f"Restore failed and the partially created project {project_name!r} "
+            f"could not be removed: {err}"
+        )
+
+
 def restore_project_directory(
     fp: Union[str, Path],
     project_name: Optional[str] = None,
@@ -322,20 +356,28 @@ def restore_project_directory(
         )
 
     _from_project_name = projects.current
+    _existed_before = project_name in projects
     projects.set_current(project_name, update=False)
 
     td = Path(tempfile.mkdtemp())
+    restored = False
     try:
         extracted_path = _extract_single_directory_tarball(filepath=fp_path, output_dir=td)
         shutil.copytree(extracted_path, projects.dir, dirs_exist_ok=True)
+        _restore_project_metadata()
+        _remove_project_metadata()
+        name_file = projects.dir / ".project-name.json"
+        if name_file.is_file():
+            name_file.unlink()
+        restored = True
     finally:
-        _rmtree_robust(td)
-
-    _restore_project_metadata()
-    _remove_project_metadata()
-    name_file = projects.dir / ".project-name.json"
-    if name_file.is_file():
-        name_file.unlink()
+        # Undo first: if removing the temporary directory fails, the user must
+        # still not be left on a half-restored project.
+        try:
+            if not restored:
+                _undo_failed_restore(project_name, _from_project_name, _existed_before)
+        finally:
+            _rmtree_robust(td)
 
     # Switch again even when staying, so bw2data reloads the restored files.
     projects.set_current(project_name if switch else _from_project_name)
