@@ -8,7 +8,9 @@ name: Python 🐍 CI/CD tests
 
 on:
   push:
-    # branches: [main]
+    # Only main: pull requests are tested by the pull_request trigger, so running
+    # on pushes to every branch would test each PR commit twice.
+    branches: [main]
     paths-ignore: # prevents workflow execution when only these types of files are modified
       - "**.md" # wildcards prevent file in any repo dir from trigering workflow
       - "**.bib"
