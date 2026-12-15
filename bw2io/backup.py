@@ -49,13 +49,6 @@ def _project_metadata_json(dataset: Optional[ProjectDataset] = None) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False)
 
 
-def _add_project_metadata(dataset: Optional[ProjectDataset] = None) -> None:
-    dataset = dataset or projects.dataset
-    fp = projects._project_dir(dataset) / "project-metadata.json"
-    with open(fp, "w", encoding="utf-8") as f:
-        f.write(_project_metadata_json(dataset))
-
-
 def _add_text_to_tar(tar: tarfile.TarFile, arcname: str, text: str) -> None:
     """Add an in-memory text file to ``tar`` without touching the project directory."""
     payload = text.encode("utf-8")
@@ -234,22 +227,26 @@ def backup_project_directory(
 
     # The two helper files go straight into the archive, so the live project
     # directory is never modified, even if writing the archive fails (#359).
+    # They come right after the directory entry: restoring reads the project
+    # name first, and would otherwise decompress the whole archive to find it.
     with tarfile.open(fp, "w:gz") as tar:
-        tar.add(
-            dir_path,
-            arcname=dir_path.name,
-            filter=_skip_backup_helper_files,
+        tar.add(dir_path, arcname=dir_path.name, recursive=False)
+        _add_text_to_tar(
+            tar,
+            f"{dir_path.name}/.project-name.json",
+            json.dumps({"name": project}),
         )
         _add_text_to_tar(
             tar,
             f"{dir_path.name}/project-metadata.json",
             _project_metadata_json(dataset),
         )
-        _add_text_to_tar(
-            tar,
-            f"{dir_path.name}/.project-name.json",
-            json.dumps({"name": project}),
-        )
+        for child in sorted(dir_path.iterdir()):
+            tar.add(
+                child,
+                arcname=f"{dir_path.name}/{child.name}",
+                filter=_skip_backup_helper_files,
+            )
 
     print(f"Saved to: {fp}")
     return fp
