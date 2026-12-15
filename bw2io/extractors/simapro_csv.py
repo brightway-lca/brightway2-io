@@ -504,9 +504,12 @@ class SimaProCSVExtractor(object):
                 "amount": amount,
             }
         elif kind == "Normal":
+            # SimaPro's uncertainty field is "SD^2 or 2*SD": the squared geometric
+            # standard deviation for lognormal, and twice the standard deviation
+            # (the 95% half-width) for normal.
             return {
                 "uncertainty type": NormalUncertainty.id,
-                "scale": math.sqrt(to_number(field1)),
+                "scale": to_number(field1) / 2,
                 "loc": amount,
                 "negative": amount < 0,
                 "amount": amount,
