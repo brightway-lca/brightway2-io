@@ -1,13 +1,14 @@
 import json
 import shutil
+import tarfile
 
 import pytest
 from bw2data import Database, Method, databases, projects
 from bw2data.tests import bw2test
 
 from bw2io.backup import (
-    _add_project_metadata,
     _extract_single_directory_tarball,
+    _project_metadata_json,
     _remove_project_metadata,
     _restore_project_metadata,
     backup_project_directory,
@@ -36,12 +37,15 @@ def sourced() -> None:
     Method(("bar",)).write([])
 
 
-def test_add_project_metadata_sourced(sourced):
+def _write_project_metadata():
+    (projects.dir / "project-metadata.json").write_text(
+        _project_metadata_json(), encoding="utf-8"
+    )
+
+
+def test_project_metadata_json_sourced(sourced):
     assert projects.current == "test-sourced"
-    _add_project_metadata()
-    assert (projects.dir / "project-metadata.json").is_file()
-    metadata = json.load(open(projects.dir / "project-metadata.json"))
-    print(metadata)
+    metadata = json.loads(_project_metadata_json())
     assert "name" not in metadata
     assert metadata["revision"]
     assert metadata["is_sourced"]
@@ -50,11 +54,9 @@ def test_add_project_metadata_sourced(sourced):
     assert metadata["data"]["25"]
 
 
-def test_add_project_metadata_unsourced(unsourced):
+def test_project_metadata_json_unsourced(unsourced):
     assert projects.current == "test-unsourced"
-    _add_project_metadata()
-    assert (projects.dir / "project-metadata.json").is_file()
-    metadata = json.load(open(projects.dir / "project-metadata.json"))
+    metadata = json.loads(_project_metadata_json())
     assert "name" not in metadata
     assert "revision" not in metadata
     assert "is_sourced" not in metadata
@@ -65,7 +67,7 @@ def test_add_project_metadata_unsourced(unsourced):
 
 def test_remove_project_metadata(unsourced):
     assert projects.current == "test-unsourced"
-    _add_project_metadata()
+    _write_project_metadata()
     assert (projects.dir / "project-metadata.json").is_file()
     _remove_project_metadata()
     assert not (projects.dir / "project-metadata.json").is_file()
@@ -73,7 +75,7 @@ def test_remove_project_metadata(unsourced):
 
 def test_restore_project_metadata(sourced):
     assert projects.current == "test-sourced"
-    _add_project_metadata()
+    _write_project_metadata()
 
     fp = projects.dir / "project-metadata.json"
     assert fp.is_file()
@@ -166,3 +168,65 @@ def test_restore_project_switch_loads_restored_databases(unsourced, tmp_path):
 
     restore_project_directory(filepath, project_name="restored", switch=True)
     assert "foo" in databases
+
+
+def _project_files(path):
+    return sorted(str(p.relative_to(path)) for p in path.rglob("*"))
+
+
+def test_backup_does_not_modify_project_directory(sourced, tmp_path):
+    # #359: helper files go into the archive, not the live project directory
+    before = _project_files(projects.dir)
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    assert _project_files(projects.dir) == before
+    assert not (projects.dir / "project-metadata.json").exists()
+    assert not (projects.dir / ".project-name.json").exists()
+
+    dirpath = _extract_single_directory_tarball(filepath, tmp_path)
+    assert json.load(open(dirpath / ".project-name.json")) == {"name": "test-sourced"}
+    assert json.load(open(dirpath / "project-metadata.json"))["is_sourced"]
+
+
+def test_backup_ignores_stale_helper_files(sourced, tmp_path):
+    # Leftovers from older backups must not be archived next to the fresh ones
+    (projects.dir / "project-metadata.json").write_text('{"data": {"stale": true}}')
+    (projects.dir / ".project-name.json").write_text('{"name": "stale"}')
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    with tarfile.open(filepath, "r:gz") as tar:
+        names = [m.name.split("/")[-1] for m in tar.getmembers()]
+    assert names.count("project-metadata.json") == 1
+    assert names.count(".project-name.json") == 1
+
+    dirpath = _extract_single_directory_tarball(filepath, tmp_path)
+    assert json.load(open(dirpath / ".project-name.json")) == {"name": "test-sourced"}
+    assert "stale" not in json.load(open(dirpath / "project-metadata.json"))["data"]
+
+
+def test_restore_removes_helper_files(unsourced, tmp_path):
+    filepath = backup_project_directory(
+        "test-unsourced", timestamp=False, dir_backup=tmp_path
+    )
+    projects.set_current("default")
+
+    restore_project_directory(filepath, project_name="restored", switch=True)
+    assert not (projects.dir / "project-metadata.json").exists()
+    assert not (projects.dir / ".project-name.json").exists()
+
+
+def test_backup_puts_helper_files_first(sourced, tmp_path):
+    # Restore reads the project name before extracting; with the name file at
+    # the start, it doesn't have to decompress the whole archive to find it.
+    filepath = backup_project_directory(
+        "test-sourced", timestamp=False, dir_backup=tmp_path
+    )
+    with tarfile.open(filepath, "r:gz") as tar:
+        names = [m.name for m in tar.getmembers()]
+    top = names[0]
+    assert "/" not in top
+    assert names[1:3] == [f"{top}/.project-name.json", f"{top}/project-metadata.json"]
+    assert len(names) > 3
+    assert all(name == top or name.startswith(f"{top}/") for name in names)
