@@ -345,3 +345,86 @@ def test_conversion_to_ref_unit_combines_unit_and_property_factors():
 def test_conversion_to_ref_unit_reference_property_unchanged():
     data = json_ld_convert_unit_to_reference_unit(_water_db("Mass", amount=2.0))
     assert data["processes"]["p"]["exchanges"][0]["amount"] == 2.0
+
+
+def _energy_db(unit_flags):
+    """kWh in a unit group whose reference unit is MJ; flow ref has no refUnit."""
+    return {
+        "unit_groups": {
+            "energy": {
+                "units": [
+                    {"@id": "kWh", "name": "kWh", "conversionFactor": 3.6},
+                    {"@id": "MJ", "name": "MJ", "conversionFactor": 1.0, **unit_flags},
+                ]
+            }
+        },
+        "processes": {
+            "p": {
+                "exchanges": [
+                    {
+                        "flow": {"@id": "electricity"},
+                        "unit": {"@id": "kWh"},
+                        "amount": 10.0,
+                    }
+                ]
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "unit_flags", [{"referenceUnit": True}, {"isRefUnit": True}, {}]
+)
+def test_conversion_without_ref_unit_labels_group_reference_unit(unit_flags):
+    exc = json_ld_convert_unit_to_reference_unit(_energy_db(unit_flags))["processes"][
+        "p"
+    ]["exchanges"][0]
+    assert exc["amount"] == pytest.approx(36.0)
+    assert exc["unit"] == "MJ"
+
+
+def test_conversion_without_ref_unit_uses_flow_reference_unit():
+    # No refUnit on the flow ref: the flow's reference unit is found through its
+    # reference flow property, and the flow property factor still applies.
+    db = _water_db("Volume")
+    del db["processes"]["p"]["exchanges"][0]["flow"]["refUnit"]
+    db["unit_groups"]["mass"]["units"][0]["referenceUnit"] = True
+    db["unit_groups"]["volume"]["units"][0]["referenceUnit"] = True
+    db["flow_properties"] = {
+        "Mass": {"unitGroup": {"@id": "mass"}},
+        "Volume": {"unitGroup": {"@id": "volume"}},
+    }
+    exc = json_ld_convert_unit_to_reference_unit(db)["processes"]["p"]["exchanges"][0]
+    assert exc["unit"] == "kg"
+    assert exc["amount"] == pytest.approx(2.33)
+
+
+def test_conversion_rescales_uncertainty():
+    db = _water_db("Volume", amount=5.0)
+    # 5 m3 of water = 5000 kg, so amount-valued fields scale by 1000
+    exc = db["processes"]["p"]["exchanges"][0]
+    exc["uncertainty"] = {
+        "distributionType": "LOG_NORMAL_DISTRIBUTION",
+        "geomMean": 5.0,
+        "geomSd": 1.5,
+        "minimum": 4.0,
+        "maximum": 6.0,
+    }
+    exc = json_ld_convert_unit_to_reference_unit(db)["processes"]["p"]["exchanges"][0]
+    assert exc["amount"] == pytest.approx(5000.0)
+    assert exc["uncertainty"]["geomMean"] == pytest.approx(5000.0)
+    assert exc["uncertainty"]["minimum"] == pytest.approx(4000.0)
+    assert exc["uncertainty"]["maximum"] == pytest.approx(6000.0)
+    assert exc["uncertainty"]["geomSd"] == 1.5
+
+
+def test_conversion_rescales_normal_uncertainty():
+    db = _energy_db({"referenceUnit": True})
+    db["processes"]["p"]["exchanges"][0]["uncertainty"] = {
+        "distributionType": "NORMAL_DISTRIBUTION",
+        "mean": 10.0,
+        "sd": 1.0,
+    }
+    exc = json_ld_convert_unit_to_reference_unit(db)["processes"]["p"]["exchanges"][0]
+    assert exc["uncertainty"]["mean"] == pytest.approx(36.0)
+    assert exc["uncertainty"]["sd"] == pytest.approx(3.6)
