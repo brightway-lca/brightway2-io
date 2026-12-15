@@ -156,10 +156,10 @@ DEFAULT_UNITS_CONVERSION = [
     ("μBq", "kilo Becquerel", 1e-9),
     ("mBq", "kilo Becquerel", 1e-6),
     # Time
-    ("s", "hour", 3600.0),
-    ("day", "hour", 1 / 24),
-    ("year", "hour", 1 / 8765.81),
-    ("min", "hour", 60.0),
+    ("s", "hour", 1 / 3600),
+    ("day", "hour", 24.0),
+    ("year", "hour", 8765.81),
+    ("min", "hour", 1 / 60),
     # Sector-specific
     ("pmi", "person kilometer", 1.60935),
     ("kilogram kilometer", "ton kilometer", 1e-3),
