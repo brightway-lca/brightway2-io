@@ -3,6 +3,32 @@ from ..migrations import Migration, migrations
 from ..utils import activity_hash, rescale_exchange
 
 
+def _get_mappings(migration_data):
+    """Lookup dictionaries from the migration fields to the new data.
+
+    Matching is case-insensitive, but some keys only differ by case, e.g. the
+    units ``MBq`` and ``mBq``. The second dictionary keeps the original case so
+    that such keys are not mixed up.
+    """
+    fields = migration_data["fields"]
+    mapping, exact_mapping = {}, {}
+    for key, new_data in migration_data["data"]:
+        obj = dict(zip(fields, key))
+        mapping[activity_hash(obj, fields=fields)] = new_data
+        exact_mapping[
+            activity_hash(obj, fields=fields, case_insensitive=False)
+        ] = new_data
+    return mapping, exact_mapping
+
+
+def _lookup(obj, fields, mapping, exact_mapping):
+    """Prefer a match with the same case, otherwise match case-insensitively."""
+    try:
+        return exact_mapping[activity_hash(obj, fields=fields, case_insensitive=False)]
+    except KeyError:
+        return mapping[activity_hash(obj, fields=fields)]
+
+
 def migrate_datasets(db, migration):
     if migration not in migrations:
         raise MissingMigration(
@@ -12,16 +38,11 @@ def migrate_datasets(db, migration):
         )
     migration_data = Migration(migration).load()
 
-    to_dict = lambda x: dict(zip(migration_data["fields"], x))
-
-    mapping = {
-        activity_hash(to_dict(obj[0]), fields=migration_data["fields"]): obj[1]
-        for obj in migration_data["data"]
-    }
+    mapping, exact_mapping = _get_mappings(migration_data)
 
     for ds in db:
         try:
-            new_data = mapping[activity_hash(ds, fields=migration_data["fields"])]
+            new_data = _lookup(ds, migration_data["fields"], mapping, exact_mapping)
         except KeyError:
             # This dataset is not in the list to be migrated
             continue
@@ -43,20 +64,17 @@ def migrate_exchanges(db, migration):
         )
     migration_data = Migration(migration).load()
 
-    to_dict = lambda x: dict(zip(migration_data["fields"], x))
-
     # Create dict of lookup fields to new data. There shouldn't be
     # duplicates for the lookup fields, as they will be overwritten
     # during mapping creation.
-    mapping = {
-        activity_hash(to_dict(obj[0]), fields=migration_data["fields"]): obj[1]
-        for obj in migration_data["data"]
-    }
+    mapping, exact_mapping = _get_mappings(migration_data)
 
     for ds in db:
         for exc in ds.get("exchanges", []):
             try:
-                new_data = mapping[activity_hash(exc, fields=migration_data["fields"])]
+                new_data = _lookup(
+                    exc, migration_data["fields"], mapping, exact_mapping
+                )
             except KeyError:
                 # This exchange is not in the list to be migrated
                 continue

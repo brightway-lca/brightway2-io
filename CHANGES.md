@@ -4,6 +4,7 @@
 
 * Require Python 3.11 or later
 * Support Python 3.15; CI now tests 3.11 and 3.15 on the latest Ubuntu, Windows and macOS runners
+* Migrations prefer keys with the same case, so `MBq` is no longer converted with the `mBq` factor
 
 ## 0.9.17 (2026-04-26)
 
