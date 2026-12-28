@@ -251,11 +251,18 @@ class Ecospold1Exporter:
             )
 
         admin = etree.SubElement(meta_information, "administrativeInformation")
+        data_entry_person = str(
+            node.get("authors", {}).get("data_entry", {}).get("identifier", 1)
+        )
+        # Must be the number of an existing `source`
+        published_source = str(
+            next(iter(node.get("references", [])), {}).get("identifier", 1)
+        )
         etree.SubElement(
             admin,
             "dataEntryBy",
             attrib={
-                "number": str(source.get("identifier", index + 1)),
+                "person": data_entry_person,
                 "qualityNetwork": "1",
             },
         )
@@ -263,11 +270,9 @@ class Ecospold1Exporter:
             admin,
             "dataGeneratorAndPublication",
             attrib={
-                "person": str(
-                    node.get("authors", {}).get("data_entry", {}).get("identifier", 1)
-                ),
+                "person": data_entry_person,
                 "dataPublishedIn": "1",
-                "referenceToPublishedSource": "1",
+                "referenceToPublishedSource": published_source,
                 "accessRestrictedTo": "0",
                 "copyright": "true",
             },
@@ -302,6 +307,7 @@ class Ecospold1Exporter:
             NoUncertainty.id: "0",
             UndefinedUncertainty.id: "0",
             LognormalUncertainty.id: "1",
+            NormalUncertainty.id: "2",
             TriangularUncertainty.id: "3",
             UniformUncertainty.id: "4",
         }
@@ -323,16 +329,17 @@ class Ecospold1Exporter:
                 "name": exc.get("name", ""),
                 "meanValue": pretty_number(exc["amount"]),
                 "infrastructureProcess": bool_to_text(exc.get("infrastructureProcess")),
-            } | {k: exc.get(v) for k, v in EXCHANGE_FIELDS.items() if exc.get(v)}
+            } | {k: str(exc.get(v)) for k, v in EXCHANGE_FIELDS.items() if exc.get(v)}
 
             if exc.get("uncertainty type") is not None:
                 attrs["uncertaintyType"] = UNCERTAINTY_MAPPING.get(
                     exc.get("uncertainty type")
                 )
-            if exc.get("categories") and exc["categories"][0]:
-                attrs["category"] = exc["categories"][0] or ""
-            if len(exc.get("categories")) > 1 and exc["categories"][1]:
-                attrs["subCategory"] = exc["categories"][1] or ""
+            categories = exc.get("categories") or ()
+            if categories and categories[0]:
+                attrs["category"] = categories[0]
+            if len(categories) > 1 and categories[1]:
+                attrs["subCategory"] = categories[1]
 
             if exc.get("uncertainty type") == LognormalUncertainty.id and exc.get(
                 "scale"
@@ -343,9 +350,9 @@ class Ecospold1Exporter:
             ):
                 attrs["standardDeviation95"] = pretty_number(exc["scale"] * 2)
 
-            if exc.get("minimum"):
+            if exc.get("minimum") is not None:
                 attrs["minValue"] = pretty_number(exc["minimum"])
-            if exc.get("maximum"):
+            if exc.get("maximum") is not None:
                 attrs["maxValue"] = pretty_number(exc["maximum"])
 
             exc_element = etree.SubElement(
@@ -363,9 +370,10 @@ class Ecospold1Exporter:
                 elem = etree.SubElement(exc_element, "outputGroup")
                 elem.text = "1"
             elif exc["type"] == "biosphere":
-                if exc["categories"][0].lower() in RESOURCES:
+                if (attrs.get("category", "")).lower() in RESOURCES:
+                    # 4 is `FromNature`; 5 is `FromTechnosphere`
                     elem = etree.SubElement(exc_element, "inputGroup")
-                    elem.text = "5"
+                    elem.text = "4"
                 else:
                     elem = etree.SubElement(exc_element, "outputGroup")
                     elem.text = "4"
