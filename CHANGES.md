@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* Fix target columns in `create_randonneur_excel_template_for_unlinked`, which were labelled with the source fields
 * Require Python 3.11 or later
 * Support Python 3.15; CI now tests 3.11 and 3.15 on the latest Ubuntu, Windows and macOS runners
 

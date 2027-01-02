@@ -933,7 +933,7 @@ class LCIImporter(ImportBase):
         data = [
             {
                 "source": dict(zip(source_fields, a)),
-                "target": dict(zip(source_fields, b)),
+                "target": dict(zip(target_fields, b)),
             }
             for a, b in sorted(data_as_set)
         ]
