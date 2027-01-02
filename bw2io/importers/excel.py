@@ -278,9 +278,10 @@ class ExcelImporter(LCIImporter):
             if not any(line for line in ws):
                 warnings.warn("All data cutoff in worksheet {}".format(sn))
                 continue
-            for index, line in enumerate(ws):
-                if new_activity(line):
-                    results.append(self.get_activity(sn, ws[index:]))
+            starts = [index for index, line in enumerate(ws) if new_activity(line)]
+            for start, next_start in zip(starts, starts[1:] + [len(ws)]):
+                # `get_activity` needs the first row of the next activity to find the end
+                results.append(self.get_activity(sn, ws[start : next_start + 1]))
 
         return results
 
