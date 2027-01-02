@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import openpyxl
 import pytest
 import randonneur as rn
 
@@ -61,3 +62,28 @@ def test_rn_error():
                 FIXTURES_DIR / "randonneur-matching-template-test-fixture.xlsx"
             ),
         )
+
+
+def test_create_randonneur_excel_template_target_columns(tmp_path):
+    imp = LCIImporter("test")
+    imp.data = [
+        {
+            "name": "a",
+            "exchanges": [
+                {"name": "Steel", "unit": "kg", "type": "technosphere", "amount": 1}
+            ],
+        }
+    ]
+    filepath = imp.create_randonneur_excel_template_for_unlinked(output_dir=tmp_path)
+    rows = list(openpyxl.load_workbook(filepath).active.values)
+    header = next(i for i, row in enumerate(rows) if row[0] == "Source") + 1
+    assert rows[header] == (
+        "name",
+        "type",
+        "unit",
+        "location",
+        "name",
+        "reference product",
+        "unit",
+    )
+    assert rows[header + 1][:3] == ("Steel", "technosphere", "kg")
